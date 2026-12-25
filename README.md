@@ -7,8 +7,9 @@ and a chart.
 
 ## Status
 
-Early. Right now `prices.py` pulls daily prices from Yahoo Finance and computes
-daily returns — the data layer the agent will sit on top of.
+Early. `compare.py` prints a full side-by-side breakdown of two stocks — returns,
+risk, valuation, fundamentals and ownership. `prices.py` pulls daily prices and computes
+daily returns. Both are the deterministic data layer the agent will sit on top of.
 
 ## Running it
 
@@ -16,7 +17,9 @@ daily returns — the data layer the agent will sit on top of.
 python -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
-python prices.py
+python compare.py AAPL GOOGL      # side-by-side breakdown
+python compare.py MSFT NVDA 5    # any two tickers, any number of years
+python compare.py --selfcheck    # verify the metric math
 ```
 
 ## Planned
