@@ -25,6 +25,11 @@ python compare.py --selfcheck    # verify the metric math
 
 export ANTHROPIC_API_KEY=sk-ant-...
 python agent.py AAPL "what was the biggest single-day drop?"
+
+# or free, offline, no API key at all:
+ollama pull qwen2.5-coder:7b
+python agent.py AAPL "what was the biggest single-day drop?" --local qwen2.5-coder:7b
+python evals.py AAPL --local
 python agent.py --selfcheck      # verify extraction, errors, timeout and the retry loop
 
 python evals.py AAPL             # score it on 20 questions
@@ -59,6 +64,17 @@ justifies the retry loop existing.
 Grading handles the ways a model actually writes numbers — a fraction printed as
 a percentage, thousands separators, a number buried in a sentence full of dates —
 and is sign-sensitive, so reporting a drawdown as positive counts as wrong.
+
+## Running it without an API key
+
+`--local <model>` points the agent at a local [Ollama](https://ollama.com) model
+instead of the Claude API. Free, offline, no key. `local_model.py` is a ~60-line
+urllib adapter presenting the same surface `agent.answer()` expects, so nothing
+else changes.
+
+A small local model is also the more interesting thing to evaluate: it writes
+broken pandas more often, so the retry loop has something to rescue, and the
+score separates first-try correct from retry-rescued.
 
 Not yet measured against the real model. `--selfcheck` verifies the grader and
 the retry loop with a stand-in; the score goes here once it has run for real.

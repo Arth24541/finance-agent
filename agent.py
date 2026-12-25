@@ -3,6 +3,9 @@
 Usage:
     export ANTHROPIC_API_KEY=sk-ant-...
     python agent.py AAPL "what was the biggest single-day drop?"
+
+    # or free, no key, offline:
+    python agent.py AAPL "what was the biggest single-day drop?" --local qwen2.5-coder:7b
 """
 
 import os
@@ -88,6 +91,19 @@ def run(code, workdir):
     if done.returncode != 0:
         return False, done.stderr.strip()
     return True, done.stdout.strip()
+
+
+def make_client(local=None):
+    """The Claude API by default; a local Ollama model when --local names one."""
+    if local:
+        from local_model import OllamaClient
+        return OllamaClient(local)
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        raise SystemExit(
+            "Set ANTHROPIC_API_KEY (console.anthropic.com), or run a local model "
+            "for free with --local qwen2.5-coder:7b (see local_model.py)."
+        )
+    return anthropic.Anthropic()
 
 
 def save_chart(workdir, chart_dir, ticker, question):
@@ -211,9 +227,13 @@ if __name__ == "__main__":
     elif len(args) < 2:
         print(__doc__)
     else:
-        if not os.environ.get("ANTHROPIC_API_KEY"):
-            raise SystemExit("Set ANTHROPIC_API_KEY first (console.anthropic.com).")
-        result, tries, chart = answer(args[0].upper(), args[1])
+        local = None
+        if "--local" in args:
+            i = args.index("--local")
+            local = args[i + 1] if len(args) > i + 1 else "qwen2.5-coder:7b"
+            del args[i:i + 2]
+        result, tries, chart = answer(args[0].upper(), args[1],
+                                     client=make_client(local))
         plural = "s" if tries > 1 else ""
         if result is None:
             raise SystemExit(f"\nGave up after {tries} attempt{plural}.")

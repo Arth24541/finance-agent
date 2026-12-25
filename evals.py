@@ -116,8 +116,9 @@ def grade(output, expected, kind, tolerance=0.01):
     return False
 
 
-def run(ticker, period="5y", limit=None, verbose=False):
+def run(ticker, period="5y", limit=None, verbose=False, client=None):
     df = agent.fetch(ticker, period)
+    client = client or agent.make_client()
     questions = QUESTIONS[:limit] if limit else QUESTIONS
     results = []
 
@@ -125,7 +126,7 @@ def run(ticker, period="5y", limit=None, verbose=False):
         expected = truth(df)
         try:
             output, attempts, chart = agent.answer(
-                ticker, question, df=df, verbose=verbose)
+                ticker, question, df=df, verbose=verbose, client=client)
         except Exception as e:                      # an API or SDK failure, not a wrong answer
             output, attempts, chart = None, 0, None
             print(f"{i:2}. ERROR {type(e).__name__}: {e}", file=sys.stderr)
@@ -214,6 +215,8 @@ def main():
     parser.add_argument("-n", "--limit", type=int, help="run only the first N questions")
     parser.add_argument("-p", "--period", default="5y")
     parser.add_argument("-v", "--verbose", action="store_true", help="print generated code")
+    parser.add_argument("--local", nargs="?", const="qwen2.5-coder:7b",
+                        help="score a local Ollama model instead - free, no API key")
     parser.add_argument("--selfcheck", action="store_true")
     args = parser.parse_args()
 
@@ -222,14 +225,15 @@ def main():
         return
 
     ticker = args.ticker.upper()
-    results = run(ticker, args.period, args.limit, args.verbose)
+    client = agent.make_client(args.local)
+    results = run(ticker, args.period, args.limit, args.verbose, client)
     print(scorecard(results, ticker))
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M")
     path = f"eval-{ticker}-{stamp}.json"
     with open(path, "w") as f:
         json.dump({"ticker": ticker, "period": args.period,
-                   "model": agent.MODEL, "results": results}, f, indent=2)
+                   "model": args.local or agent.MODEL, "results": results}, f, indent=2)
     print(f"\nFull results: {path}")
 
 
