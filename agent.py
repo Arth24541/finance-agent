@@ -1,0 +1,162 @@
+"""Ask a plain-English question about a stock; the agent writes pandas code and runs it.
+
+Usage:
+    export ANTHROPIC_API_KEY=sk-ant-...
+    python agent.py AAPL "what was the biggest single-day drop?"
+"""
+
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import anthropic
+import yfinance as yf
+
+MODEL = "claude-opus-5"
+MAX_TRIES = 3
+TIMEOUT_SECONDS = 10
+
+SYSTEM = """You write small pandas scripts that answer questions about stock data.
+
+The data is already saved at data.csv in the working directory. Load it with:
+    df = pd.read_csv("data.csv", parse_dates=["Date"], index_col="Date")
+
+Rules:
+- Reply with one ```python code block and nothing else. No explanation.
+- The script must print the answer as a readable sentence, including the numbers.
+- Round money to 2 decimals and percentages to 2 decimals.
+- Use only pandas and the standard library. Do not fetch anything from the network.
+- If a traceback is shown to you, fix the script and return the whole corrected script."""
+
+
+def fetch(ticker, period):
+    """Price history as a DataFrame, newest last."""
+    df = yf.download(ticker, period=period, multi_level_index=False, progress=False)
+    if df.empty:
+        raise SystemExit(f"No data for {ticker!r} - check the ticker symbol.")
+    return df
+
+
+def profile(df):
+    """What the model needs to know about the data before it writes code."""
+    lines = [
+        f"Rows: {len(df)}",
+        f"Date range: {df.index[0].date()} to {df.index[-1].date()}",
+        "Columns (name, dtype):",
+    ]
+    lines += [f"  {name}: {dtype}" for name, dtype in df.dtypes.items()]
+    missing = df.isna().sum()
+    if missing.any():
+        lines.append(f"Missing values: {missing[missing > 0].to_dict()}")
+    lines.append("\nFirst 3 rows:\n" + df.head(3).to_string())
+    return "\n".join(lines)
+
+
+def extract_code(text):
+    """Pull the python block out of the model's reply."""
+    match = re.search(r"```(?:python)?\n(.*?)```", text, re.DOTALL)
+    return (match.group(1) if match else text).strip()
+
+
+def run(code, workdir):
+    """Execute the script and return (ok, output).
+
+    shortcut: a timeout is the only isolation - generated code runs with your full
+    user privileges and can touch any file you can. Upgrade to a Docker container
+    with no network and a read-only mount before pointing this at untrusted input.
+    """
+    script = workdir / "step.py"
+    script.write_text(code)
+    try:
+        done = subprocess.run(
+            [sys.executable, script.name],
+            cwd=workdir,
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        return False, f"Script did not finish within {TIMEOUT_SECONDS} seconds."
+    if done.returncode != 0:
+        return False, done.stderr.strip()
+    return True, done.stdout.strip()
+
+
+def answer(ticker, question, period="10y", verbose=True):
+    df = fetch(ticker, period)
+    client = anthropic.Anthropic()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        workdir = Path(tmp)
+        df.to_csv(workdir / "data.csv")
+
+        messages = [{
+            "role": "user",
+            "content": f"Data for {ticker}:\n{profile(df)}\n\nQuestion: {question}",
+        }]
+
+        for attempt in range(1, MAX_TRIES + 1):
+            reply = client.messages.create(
+                model=MODEL,
+                max_tokens=8000,
+                system=SYSTEM,
+                messages=messages,
+            )
+            text = "".join(b.text for b in reply.content if b.type == "text")
+            code = extract_code(text)
+
+            if verbose:
+                print(f"\n--- attempt {attempt}: code ---\n{code}")
+
+            ok, output = run(code, workdir)
+            if ok:
+                return output, attempt
+
+            if verbose:
+                print(f"\n--- attempt {attempt} failed ---\n{output}")
+            messages += [
+                {"role": "assistant", "content": text},
+                {"role": "user", "content": f"That script failed:\n\n{output}\n\nFix it."},
+            ]
+
+        raise SystemExit(f"Gave up after {MAX_TRIES} attempts. Last error:\n{output}")
+
+
+def selfcheck():
+    """The two pieces that are easy to get wrong: code extraction and the runner."""
+    assert extract_code("blah\n```python\nprint(1)\n```\nmore") == "print(1)"
+    assert extract_code("```\nprint(2)\n```") == "print(2)"
+    assert extract_code("print(3)") == "print(3)"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        workdir = Path(tmp)
+        ok, out = run("print('hi')", workdir)
+        assert (ok, out) == (True, "hi"), (ok, out)
+
+        ok, out = run("raise ValueError('boom')", workdir)
+        assert not ok and "boom" in out, (ok, out)
+
+        ok, out = run("import time; time.sleep(30)", workdir)
+        assert not ok and "did not finish" in out, (ok, out)
+
+    df = yf.download("AAPL", period="5d", multi_level_index=False, progress=False)
+    text = profile(df)
+    assert "Close" in text and "Date range" in text, text
+    print("selfcheck passed")
+
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    if args and args[0] == "--selfcheck":
+        selfcheck()
+    elif len(args) < 2:
+        print(__doc__)
+    else:
+        if not os.environ.get("ANTHROPIC_API_KEY"):
+            raise SystemExit("Set ANTHROPIC_API_KEY first (console.anthropic.com).")
+        result, tries = answer(args[0].upper(), args[1])
+        print(f"\n=== answer (took {tries} attempt{'s' if tries > 1 else ''}) ===")
+        print(result)
