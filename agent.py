@@ -28,7 +28,12 @@ Rules:
 - Reply with one ```python code block and nothing else. No explanation.
 - The script must print the answer as a readable sentence, including the numbers.
 - Round money to 2 decimals and percentages to 2 decimals.
-- Use only pandas and the standard library. Do not fetch anything from the network.
+- Use only pandas, matplotlib and the standard library. Do not fetch anything
+  from the network.
+- If the answer is about a series over time (a trend, a drawdown, a comparison
+  across periods), also save a chart to chart.png with matplotlib: set a title,
+  label both axes, and call plt.savefig("chart.png", dpi=120, bbox_inches="tight").
+  For a single scalar answer, do not make a chart.
 - If a traceback is shown to you, fix the script and return the whole corrected script."""
 
 
@@ -85,9 +90,22 @@ def run(code, workdir):
     return True, done.stdout.strip()
 
 
-def answer(ticker, question, period="10y", verbose=True):
-    df = fetch(ticker, period)
-    client = anthropic.Anthropic()
+def save_chart(workdir, chart_dir, ticker, question):
+    """Move a chart the script produced out of the temp dir. Returns its path."""
+    produced = workdir / "chart.png"
+    if not produced.exists():
+        return None
+    slug = re.sub(r"[^a-z0-9]+", "-", question.lower()).strip("-")[:50]
+    dest = Path(chart_dir) / f"{ticker}-{slug}.png"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(produced.read_bytes())
+    return dest
+
+
+def answer(ticker, question, period="10y", verbose=True, df=None, chart_dir="charts",
+           client=None):
+    df = fetch(ticker, period) if df is None else df
+    client = client or anthropic.Anthropic()
 
     with tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
@@ -113,7 +131,7 @@ def answer(ticker, question, period="10y", verbose=True):
 
             ok, output = run(code, workdir)
             if ok:
-                return output, attempt
+                return output, attempt, save_chart(workdir, chart_dir, ticker, question)
 
             if verbose:
                 print(f"\n--- attempt {attempt} failed ---\n{output}")
@@ -122,7 +140,7 @@ def answer(ticker, question, period="10y", verbose=True):
                 {"role": "user", "content": f"That script failed:\n\n{output}\n\nFix it."},
             ]
 
-        raise SystemExit(f"Gave up after {MAX_TRIES} attempts. Last error:\n{output}")
+        return None, MAX_TRIES, None
 
 
 def selfcheck():
@@ -142,10 +160,48 @@ def selfcheck():
         ok, out = run("import time; time.sleep(30)", workdir)
         assert not ok and "did not finish" in out, (ok, out)
 
-    df = yf.download("AAPL", period="5d", multi_level_index=False, progress=False)
+    df = yf.download("AAPL", period="6mo", multi_level_index=False, progress=False)
     text = profile(df)
     assert "Close" in text and "Date range" in text, text
-    print("selfcheck passed")
+
+    # The whole loop, with a stand-in for the model: first reply is broken, the
+    # second is correct. Proves the retry actually rescues and charts come out.
+    class FakeClient:
+        """Returns a bad script, then a good one."""
+
+        def __init__(self):
+            self.messages = self
+            self.calls = 0
+
+        def create(self, **kwargs):
+            self.calls += 1
+            code = (
+                "import pandas as pd\ndf = pd.read_csv('data.csv')\nprint(df.Nope.max())"
+                if self.calls == 1 else
+                "import pandas as pd, matplotlib\n"
+                "matplotlib.use('Agg')\n"
+                "import matplotlib.pyplot as plt\n"
+                "df = pd.read_csv('data.csv', parse_dates=['Date'], index_col='Date')\n"
+                "hi = df['Close'].max()\n"
+                "print(f'The highest close was {hi:.2f}')\n"
+                "df['Close'].plot(title='Close', xlabel='Date', ylabel='USD')\n"
+                "plt.savefig('chart.png', dpi=120, bbox_inches='tight')"
+            )
+            block = type("B", (), {"type": "text", "text": f"```python\n{code}\n```"})()
+            return type("R", (), {"content": [block]})()
+
+    fake = FakeClient()
+    with tempfile.TemporaryDirectory() as charts:
+        output, attempts, chart = answer(
+            "AAPL", "highest close", df=df, verbose=False,
+            chart_dir=charts, client=fake)
+        assert attempts == 2, f"retry should have fired, got {attempts}"
+        assert output and "highest close was" in output, output
+        assert f"{df['Close'].max():.2f}" in output, output
+        assert chart and chart.exists() and chart.stat().st_size > 1000, \
+            (chart, chart.exists() and chart.stat().st_size)
+
+    print("selfcheck passed (retry loop and chart verified with a stand-in model)")
 
 
 if __name__ == "__main__":
@@ -157,6 +213,11 @@ if __name__ == "__main__":
     else:
         if not os.environ.get("ANTHROPIC_API_KEY"):
             raise SystemExit("Set ANTHROPIC_API_KEY first (console.anthropic.com).")
-        result, tries = answer(args[0].upper(), args[1])
-        print(f"\n=== answer (took {tries} attempt{'s' if tries > 1 else ''}) ===")
+        result, tries, chart = answer(args[0].upper(), args[1])
+        plural = "s" if tries > 1 else ""
+        if result is None:
+            raise SystemExit(f"\nGave up after {tries} attempt{plural}.")
+        print(f"\n=== answer (took {tries} attempt{plural}) ===")
         print(result)
+        if chart:
+            print(f"chart: {chart}")

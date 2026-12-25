@@ -25,7 +25,11 @@ python compare.py --selfcheck    # verify the metric math
 
 export ANTHROPIC_API_KEY=sk-ant-...
 python agent.py AAPL "what was the biggest single-day drop?"
-python agent.py --selfcheck      # verify extraction, errors and the timeout
+python agent.py --selfcheck      # verify extraction, errors, timeout and the retry loop
+
+python evals.py AAPL             # score it on 20 questions
+python evals.py AAPL -n 5        # just the first 5
+python evals.py --selfcheck      # test the grader, no API calls
 ```
 
 ## Planned
@@ -33,7 +37,28 @@ python agent.py --selfcheck      # verify extraction, errors and the timeout
 - [x] Send a question plus the data's schema to an LLM and get pandas code back
 - [x] Run that code in a subprocess with a timeout
 - [x] Retry loop: feed the traceback back to the LLM, max 3 tries
+- [x] Charts: the script saves one when the question is about a trend
+- [x] Eval: 20 questions with ground truth computed in pandas, scored
 - [ ] Real sandbox: Docker, no network, read-only mount
 - [ ] Company financials, not just prices (revenue growth, margins)
 - [ ] Backtesting metrics: Sharpe ratio, max drawdown, win rate
 - [ ] FastAPI + React front end, deployed
+
+## How it's evaluated
+
+`evals.py` asks 20 questions whose answers are computed here, in pandas, from the
+same DataFrame the agent sees — then checks whether that number appears in the
+agent's answer. There is no LLM judge: the truth is arithmetic.
+
+The questions run from "what was the highest closing price" to "what is the
+longest streak of consecutive down days", and the scorecard reports three
+numbers that matter: how many it got right, how many were **rescued by the retry
+loop**, and how many it got on the first try. That middle number is the one that
+justifies the retry loop existing.
+
+Grading handles the ways a model actually writes numbers — a fraction printed as
+a percentage, thousands separators, a number buried in a sentence full of dates —
+and is sign-sensitive, so reporting a drawdown as positive counts as wrong.
+
+Not yet measured against the real model. `--selfcheck` verifies the grader and
+the retry loop with a stand-in; the score goes here once it has run for real.
