@@ -93,15 +93,33 @@ def run(code, workdir):
     return True, done.stdout.strip()
 
 
+def load_env():
+    """Read KEY=value lines from .env next to this file. No dependency needed."""
+    env_file = Path(__file__).parent / ".env"
+    if not env_file.exists():
+        return
+    for line in env_file.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        # A real environment variable always wins over the file.
+        os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
+
+
 def make_client(local=None):
     """The Claude API by default; a local Ollama model when --local names one."""
     if local:
         from local_model import OllamaClient
         return OllamaClient(local)
+    load_env()
     if not os.environ.get("ANTHROPIC_API_KEY"):
         raise SystemExit(
-            "Set ANTHROPIC_API_KEY (console.anthropic.com), or run a local model "
-            "for free with --local qwen2.5-coder:7b (see local_model.py)."
+            "No API key found.\n\n"
+            "Put it in a file called .env next to this script:\n"
+            "    ANTHROPIC_API_KEY=sk-ant-...\n\n"
+            "Get one at console.anthropic.com. Or run a local model for free "
+            "with --local qwen2.5-coder:7b"
         )
     return anthropic.Anthropic()
 
