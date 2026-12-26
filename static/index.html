@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>finance-agent — ask any market</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;700;900&family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500&display=swap" rel="stylesheet">
+<script>
+tailwind.config = {
+  theme: { extend: {
+    colors: {
+      ink: '#0E1726', ink2: '#16202F', ink3: '#1F2B3D',
+      paper: '#F7F6F2', gold: '#E8B339', clay: '#D1564F', slate: '#7C8AA0',
+    },
+    fontFamily: {
+      display: ['Archivo', 'system-ui', 'sans-serif'],
+      mono: ['"IBM Plex Mono"', 'ui-monospace', 'monospace'],
+      sans: ['Inter', 'system-ui', 'sans-serif'],
+    },
+  }},
+}
+</script>
+<style>
+  body { background: #0E1726; }
+  .tnum { font-variant-numeric: tabular-nums; }
+  /* The session dot pulses only while a market is open, and only if the
+     viewer hasn't asked for less motion. */
+  @keyframes breathe { 0%,100% { opacity: 1 } 50% { opacity: .35 } }
+  .live { animation: breathe 2.4s ease-in-out infinite; }
+  @media (prefers-reduced-motion: reduce) { .live { animation: none } }
+  :focus-visible { outline: 2px solid #E8B339; outline-offset: 2px; }
+  .chip:hover { border-color: #E8B339; color: #F7F6F2; }
+</style>
+</head>
+<body class="font-sans text-paper antialiased">
+
+<!-- World sessions: which exchanges are trading right now, on the viewer's clock -->
+<header class="border-b border-ink3">
+  <div class="mx-auto max-w-6xl px-4 sm:px-6">
+    <div id="sessions" class="flex flex-wrap items-center gap-x-6 gap-y-2 py-3 font-mono text-[11px] uppercase tracking-[0.12em] text-slate"></div>
+  </div>
+</header>
+
+<main class="mx-auto max-w-6xl px-4 sm:px-6">
+
+  <!-- Hero -->
+  <section class="pt-14 pb-10 sm:pt-20">
+    <p class="font-mono text-[11px] uppercase tracking-[0.2em] text-gold">Every exchange Yahoo carries</p>
+    <h1 class="mt-4 font-display text-4xl font-black leading-[0.95] tracking-tight sm:text-6xl">
+      Ask a market<br>a question.
+    </h1>
+    <p class="mt-5 max-w-xl text-[15px] leading-relaxed text-slate">
+      It writes the pandas, runs it, reads its own errors, and shows you the code.
+      Mumbai, Tokyo, London, New York — name a company or an index.
+    </p>
+
+    <form id="ask" class="mt-8 max-w-3xl">
+      <div class="flex flex-col gap-2 sm:flex-row">
+        <input id="q" type="text" autocomplete="off"
+          class="w-full flex-1 rounded-md border border-ink3 bg-ink2 px-4 py-3.5 text-[15px] placeholder:text-slate/60 focus:border-gold focus:outline-none"
+          placeholder="What was Nifty 50's maximum drawdown?">
+        <button type="submit" id="go"
+          class="rounded-md bg-gold px-7 py-3.5 font-mono text-[13px] font-semibold uppercase tracking-[0.1em] text-ink transition hover:bg-gold/85 disabled:opacity-40">
+          Ask
+        </button>
+      </div>
+
+      <div class="mt-3 flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate">
+        <label for="period" class="uppercase tracking-[0.12em]">Window</label>
+        <select id="period" class="rounded border border-ink3 bg-ink2 px-2 py-1 text-paper focus:border-gold focus:outline-none">
+          <option value="1y">1 year</option>
+          <option value="5y" selected>5 years</option>
+          <option value="10y">10 years</option>
+          <option value="max">Everything</option>
+        </select>
+        <span id="resolved" class="ml-1"></span>
+      </div>
+    </form>
+
+    <div class="mt-6 flex flex-wrap gap-2" id="examples"></div>
+  </section>
+
+  <!-- Results -->
+  <section id="out" class="hidden pb-20"></section>
+
+  <section id="empty" class="pb-24">
+    <div class="rounded-lg border border-dashed border-ink3 p-8 text-center">
+      <p class="font-mono text-[11px] uppercase tracking-[0.15em] text-slate">No question yet</p>
+      <p class="mx-auto mt-3 max-w-md text-sm leading-relaxed text-slate">
+        Pick one above, or ask your own. Answers come with the code that produced
+        them, so you can check the arithmetic yourself.
+      </p>
+    </div>
+  </section>
+</main>
+
+<footer class="border-t border-ink3">
+  <div class="mx-auto max-w-6xl px-4 py-6 font-mono text-[11px] text-slate sm:px-6">
+    <span id="backend">connecting…</span> · data from Yahoo Finance · not investment advice
+  </div>
+</footer>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+// ---- world sessions --------------------------------------------------------
+// Open/closed from the exchange's own local time, so DST is handled by Intl.
+const MARKETS = [
+  { city: 'Tokyo',    zone: 'Asia/Tokyo',       open: 9 * 60,      close: 15 * 60 },
+  { city: 'Mumbai',   zone: 'Asia/Kolkata',     open: 9 * 60 + 15, close: 15 * 60 + 30 },
+  { city: 'London',   zone: 'Europe/London',    open: 8 * 60,      close: 16 * 60 + 30 },
+  { city: 'New York', zone: 'America/New_York', open: 9 * 60 + 30, close: 16 * 60 },
+];
+
+function localParts(zone) {
+  const fmt = new Intl.DateTimeFormat('en-GB', {
+    timeZone: zone, hour: '2-digit', minute: '2-digit', weekday: 'short', hour12: false,
+  });
+  const parts = Object.fromEntries(fmt.formatToParts(new Date()).map(p => [p.type, p.value]));
+  return {
+    label: `${parts.hour}:${parts.minute}`,
+    minutes: Number(parts.hour) * 60 + Number(parts.minute),
+    weekend: parts.weekday === 'Sat' || parts.weekday === 'Sun',
+  };
+}
+
+function renderSessions() {
+  $('sessions').innerHTML = MARKETS.map(m => {
+    const t = localParts(m.zone);
+    const open = !t.weekend && t.minutes >= m.open && t.minutes < m.close;
+    const dot = open ? 'bg-gold live' : 'bg-slate/40';
+    const text = open ? 'text-paper' : 'text-slate';
+    return `<span class="flex items-center gap-2 ${text}">
+      <span class="h-1.5 w-1.5 rounded-full ${dot}"></span>
+      <span>${m.city}</span>
+      <span class="tnum text-slate">${t.label}</span>
+      <span class="text-slate/60">${open ? 'open' : 'closed'}</span>
+    </span>`;
+  }).join('');
+}
+renderSessions();
+setInterval(renderSessions, 30000);
+
+// ---- examples --------------------------------------------------------------
+const EXAMPLES = [
+  "What was Nifty 50's maximum drawdown?",
+  'How volatile is Reliance?',
+  "Sensex's best calendar year?",
+  'Longest streak of down days for Apple',
+  'Biggest single-day drop in bitcoin',
+  'Average daily volume for Tata Motors',
+];
+$('examples').innerHTML = EXAMPLES.map(e =>
+  `<button type="button" class="chip rounded-full border border-ink3 px-3.5 py-1.5 font-mono text-[11px] text-slate transition"
+     data-q="${e.replace(/"/g, '&quot;')}">${e}</button>`).join('');
+$('examples').addEventListener('click', (e) => {
+  const q = e.target.dataset.q;
+  if (q) { $('q').value = q; $('ask').requestSubmit(); }
+});
+
+// ---- backend ---------------------------------------------------------------
+fetch('/api/config').then(r => r.json()).then(c => {
+  $('backend').textContent = (c.local ? 'local model: ' : 'model: ') + c.model;
+}).catch(() => { $('backend').textContent = 'backend unreachable'; });
+
+const esc = (s) => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+
+function thinking(question) {
+  $('empty').classList.add('hidden');
+  $('out').classList.remove('hidden');
+  $('out').innerHTML = `
+    <div class="rounded-lg border border-ink3 bg-ink2 p-8">
+      <p class="font-mono text-[11px] uppercase tracking-[0.15em] text-gold">Working</p>
+      <p class="mt-3 text-sm text-slate">${esc(question)}</p>
+      <p class="mt-4 font-mono text-[11px] text-slate/70">
+        Fetching prices, writing pandas, running it. A local model takes a minute.
+      </p>
+    </div>`;
+}
+
+function problem(message) {
+  $('out').innerHTML = `
+    <div class="rounded-lg border border-clay/40 bg-clay/5 p-8">
+      <p class="font-mono text-[11px] uppercase tracking-[0.15em] text-clay">Didn't run</p>
+      <p class="mt-3 max-w-xl text-sm leading-relaxed text-paper">${esc(message)}</p>
+    </div>`;
+}
+
+function render(d) {
+  const inst = d.instrument;
+  const retried = d.attempts > 1;
+
+  $('resolved').innerHTML =
+    `<span class="text-gold">${esc(inst.symbol)}</span>
+     <span class="text-slate"> · ${esc(inst.name)}${inst.exchange ? ' · ' + esc(inst.exchange) : ''}</span>`;
+
+  $('out').innerHTML = `
+  <div class="grid gap-5 lg:grid-cols-5">
+
+    <!-- the answer, printed on paper -->
+    <div class="lg:col-span-3">
+      <div class="h-full rounded-lg bg-paper p-7 text-ink">
+        <div class="flex items-baseline justify-between gap-4 border-b border-ink/10 pb-3">
+          <span class="font-mono text-[11px] uppercase tracking-[0.15em] text-ink/50">Answer</span>
+          <span class="font-mono text-[11px] tnum text-ink/50">${esc(inst.symbol)} · ${d.rows} rows · ${d.from} to ${d.to}</span>
+        </div>
+        <p class="mt-5 whitespace-pre-wrap font-display text-xl font-medium leading-snug">${esc(d.answer)}</p>
+        ${d.chart ? `<img src="${d.chart}" alt="Chart for ${esc(inst.symbol)}" class="mt-6 w-full rounded border border-ink/10">` : ''}
+      </div>
+    </div>
+
+    <!-- how it got there -->
+    <div class="lg:col-span-2">
+      <div class="h-full rounded-lg border border-ink3 bg-ink2 p-6">
+        <div class="flex items-center justify-between gap-3 border-b border-ink3 pb-3">
+          <span class="font-mono text-[11px] uppercase tracking-[0.15em] text-slate">How it got there</span>
+          <span class="rounded px-2 py-0.5 font-mono text-[11px] ${retried ? 'bg-clay/15 text-clay' : 'bg-gold/15 text-gold'}">
+            ${retried ? `fixed itself on try ${d.attempts}` : 'first try'}
+          </span>
+        </div>
+        <pre class="mt-4 overflow-x-auto font-mono text-[11.5px] leading-relaxed text-paper/90"><code>${esc(d.code)}</code></pre>
+        ${d.errors && d.errors.length ? `
+          <details class="mt-4 border-t border-ink3 pt-3">
+            <summary class="cursor-pointer font-mono text-[11px] uppercase tracking-[0.12em] text-clay">
+              ${d.errors.length} error${d.errors.length > 1 ? 's' : ''} it read and corrected
+            </summary>
+            <pre class="mt-3 overflow-x-auto font-mono text-[11px] leading-relaxed text-clay/80"><code>${esc(d.errors.join('\n\n'))}</code></pre>
+          </details>` : ''}
+      </div>
+    </div>
+  </div>`;
+}
+
+$('ask').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const question = $('q').value.trim();
+  if (!question) return;
+
+  $('go').disabled = true;
+  $('resolved').textContent = '';
+  thinking(question);
+
+  try {
+    const res = await fetch('/api/ask', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question, period: $('period').value }),
+    });
+    const data = await res.json();
+    if (!res.ok) { problem(data.error || 'Something went wrong.'); return; }
+    if (!data.answer) {
+      problem('The agent tried three times and could not produce working code. '
+            + 'The errors are in the terminal.');
+      return;
+    }
+    render(data);
+  } catch (err) {
+    problem('Could not reach the backend. Is python web.py still running?');
+  } finally {
+    $('go').disabled = false;
+  }
+});
+
+$('q').focus();
+</script>
+</body>
+</html>

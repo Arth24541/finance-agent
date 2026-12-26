@@ -13,6 +13,22 @@ tries. `compare.py` prints a full side-by-side breakdown of two stocks — retur
 risk, valuation, fundamentals and ownership. `prices.py` pulls daily prices and computes
 daily returns. Both are the deterministic data layer the agent will sit on top of.
 
+## The web app
+
+```bash
+python web.py                 # http://localhost:8000
+python web.py --local         # free, via a local Ollama model
+```
+
+One page, one question box, any market Yahoo carries. Type "What was Nifty 50's
+maximum drawdown?" and it resolves the name to `^NSEI`, fetches the data, writes
+the pandas, runs it, and shows you the answer **next to the code that produced
+it** — including any error it read and corrected on the way.
+
+Global coverage comes from `tickers.py`, which maps plain names to Yahoo symbols
+(`Reliance` → `RELIANCE.NS`, `Sensex` → `^BSESN`, `Nifty 50` → `^NSEI`) through
+Yahoo's own search, so there is no symbol list to maintain.
+
 ## Running it
 
 ```bash

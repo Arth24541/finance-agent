@@ -127,6 +127,7 @@ def answer(ticker, question, period="10y", verbose=True, df=None, chart_dir="cha
         workdir = Path(tmp)
         df.to_csv(workdir / "data.csv")
 
+        errors = []
         messages = [{
             "role": "user",
             "content": f"Data for {ticker}:\n{profile(df)}\n\nQuestion: {question}",
@@ -147,8 +148,11 @@ def answer(ticker, question, period="10y", verbose=True, df=None, chart_dir="cha
 
             ok, output = run(code, workdir)
             if ok:
-                return output, attempt, save_chart(workdir, chart_dir, ticker, question)
+                chart = save_chart(workdir, chart_dir, ticker, question)
+                return {"answer": output, "attempts": attempt, "chart": chart,
+                        "code": code, "errors": errors}
 
+            errors.append(output)
             if verbose:
                 print(f"\n--- attempt {attempt} failed ---\n{output}")
             messages += [
@@ -156,7 +160,8 @@ def answer(ticker, question, period="10y", verbose=True, df=None, chart_dir="cha
                 {"role": "user", "content": f"That script failed:\n\n{output}\n\nFix it."},
             ]
 
-        return None, MAX_TRIES, None
+        return {"answer": None, "attempts": MAX_TRIES, "chart": None,
+                "code": code, "errors": errors}
 
 
 def selfcheck():
@@ -208,14 +213,15 @@ def selfcheck():
 
     fake = FakeClient()
     with tempfile.TemporaryDirectory() as charts:
-        output, attempts, chart = answer(
-            "AAPL", "highest close", df=df, verbose=False,
-            chart_dir=charts, client=fake)
-        assert attempts == 2, f"retry should have fired, got {attempts}"
-        assert output and "highest close was" in output, output
-        assert f"{df['Close'].max():.2f}" in output, output
-        assert chart and chart.exists() and chart.stat().st_size > 1000, \
-            (chart, chart.exists() and chart.stat().st_size)
+        result = answer("AAPL", "highest close", df=df, verbose=False,
+                        chart_dir=charts, client=fake)
+        assert result["attempts"] == 2, result["attempts"]
+        assert result["answer"] and "highest close was" in result["answer"], result
+        assert f"{df['Close'].max():.2f}" in result["answer"], result["answer"]
+        chart = result["chart"]
+        assert chart and chart.exists() and chart.stat().st_size > 1000, chart
+        assert "savefig" in result["code"], result["code"]
+        assert len(result["errors"]) == 1 and "Nope" in result["errors"][0], result["errors"]
 
     print("selfcheck passed (retry loop and chart verified with a stand-in model)")
 
@@ -232,12 +238,11 @@ if __name__ == "__main__":
             i = args.index("--local")
             local = args[i + 1] if len(args) > i + 1 else "qwen2.5-coder:7b"
             del args[i:i + 2]
-        result, tries, chart = answer(args[0].upper(), args[1],
-                                     client=make_client(local))
-        plural = "s" if tries > 1 else ""
-        if result is None:
-            raise SystemExit(f"\nGave up after {tries} attempt{plural}.")
-        print(f"\n=== answer (took {tries} attempt{plural}) ===")
-        print(result)
-        if chart:
-            print(f"chart: {chart}")
+        result = answer(args[0].upper(), args[1], client=make_client(local))
+        plural = "s" if result["attempts"] > 1 else ""
+        if result["answer"] is None:
+            raise SystemExit(f"\nGave up after {result['attempts']} attempt{plural}.")
+        print(f"\n=== answer (took {result['attempts']} attempt{plural}) ===")
+        print(result["answer"])
+        if result["chart"]:
+            print(f"chart: {result['chart']}")

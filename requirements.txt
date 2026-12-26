@@ -1,4 +1,6 @@
 anthropic
+fastapi
 matplotlib
 pandas
+uvicorn[standard]
 yfinance

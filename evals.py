@@ -125,8 +125,10 @@ def run(ticker, period="5y", limit=None, verbose=False, client=None):
     for i, (question, truth, kind) in enumerate(questions, 1):
         expected = truth(df)
         try:
-            output, attempts, chart = agent.answer(
+            result = agent.answer(
                 ticker, question, df=df, verbose=verbose, client=client)
+            output, attempts, chart = (result["answer"], result["attempts"],
+                                       result["chart"])
         except Exception as e:                      # an API or SDK failure, not a wrong answer
             output, attempts, chart = None, 0, None
             print(f"{i:2}. ERROR {type(e).__name__}: {e}", file=sys.stderr)
